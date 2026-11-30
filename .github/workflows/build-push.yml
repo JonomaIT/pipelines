@@ -80,6 +80,10 @@ jobs:
               legacy = json.loads(os.environ.get("LEGACY") or "{}")
           except json.JSONDecodeError:
               legacy = {}
+          # Only a {"<account>": "<id>"} object counts; a list, null, a number or a string is ignored.
+          if not isinstance(legacy, dict):
+              legacy = {}
+          legacy = {k: str(v) for k, v in legacy.items() if isinstance(v, (str, int)) and not isinstance(v, bool)}
           account_id = os.environ.get("ID") or legacy.get("shared-services") or ""
           if not account_id:
               print("::error::No AWS account ID for 'shared-services': set the org variable AWS_ACCOUNT_ID_SHARED_SERVICES (Settings → Secrets and variables → Actions → Variables).")

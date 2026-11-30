@@ -150,6 +150,10 @@ jobs:
               accounts = json.loads(os.environ.get("ACCOUNTS") or "{}")
           except json.JSONDecodeError:
               accounts = {}
+          # Only a {"<account>": "<id>"} object counts; a list, null, a number or a string is ignored.
+          if not isinstance(accounts, dict):
+              accounts = {}
+          accounts = {k: str(v) for k, v in accounts.items() if isinstance(v, (str, int)) and not isinstance(v, bool)}
           # One variable per account (AWS_ACCOUNT_ID_SHARED_SERVICES → shared-services) wins over the JSON.
           for name, value in json.loads(os.environ.get("VARS") or "{}").items():
               if name.upper().startswith("AWS_ACCOUNT_ID_") and value:
