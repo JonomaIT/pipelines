@@ -145,7 +145,11 @@ jobs:
 
           # Inputs (environment): EVENT, BASE, HEAD, ORDER, TARGET, DESTROY, PERSISTENT, PRIMARY_REGION, ACCOUNTS.
           order = os.environ["ORDER"].split()
-          accounts = json.loads(os.environ.get("ACCOUNTS") or "{}")
+          # The older AWS_ACCOUNT_IDS JSON, only when it still exists (empty or unreadable: ignored).
+          try:
+              accounts = json.loads(os.environ.get("ACCOUNTS") or "{}")
+          except json.JSONDecodeError:
+              accounts = {}
           # One variable per account (AWS_ACCOUNT_ID_SHARED_SERVICES → shared-services) wins over the JSON.
           for name, value in json.loads(os.environ.get("VARS") or "{}").items():
               if name.upper().startswith("AWS_ACCOUNT_ID_") and value:
