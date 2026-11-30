@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.13.2](https://github.com/JonomaIT/pipelines/compare/v2.13.1...v2.13.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* IDs de conta só por AWS_ACCOUNT_ID_&lt;CONTA&gt;, sem depender de AWS_ACCOUNT_IDS ([#48](https://github.com/JonomaIT/pipelines/issues/48)) ([6508a38](https://github.com/JonomaIT/pipelines/commit/6508a3879f94a622e7909e31619319660302dc28))
+
 ## [2.13.1](https://github.com/JonomaIT/pipelines/compare/v2.13.0...v2.13.1) (2026-11-28)
 
 
