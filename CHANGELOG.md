@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.13.3](https://github.com/JonomaIT/pipelines/compare/v2.13.2...v2.13.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* ignorar AWS_ACCOUNT_IDS que não seja um objeto JSON ([#50](https://github.com/JonomaIT/pipelines/issues/50)) ([157ef7c](https://github.com/JonomaIT/pipelines/commit/157ef7c9a577563e5e85e0a63bc955da64f924ed))
+
 ## [2.13.2](https://github.com/JonomaIT/pipelines/compare/v2.13.1...v2.13.2) (2026-11-30)
 
 
