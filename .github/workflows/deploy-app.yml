@@ -108,6 +108,10 @@ jobs:
               legacy = json.loads(variables.get("AWS_ACCOUNT_IDS") or "{}")
           except json.JSONDecodeError:
               legacy = {}
+          # Only a {"<account>": "<id>"} object counts; a list, null, a number or a string is ignored.
+          if not isinstance(legacy, dict):
+              legacy = {}
+          legacy = {k: str(v) for k, v in legacy.items() if isinstance(v, (str, int)) and not isinstance(v, bool)}
 
           def account_id(account):
               return variables.get("AWS_ACCOUNT_ID_" + account.upper().replace("-", "_")) or legacy.get(account) or ""
