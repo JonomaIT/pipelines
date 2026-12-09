@@ -501,12 +501,31 @@ jobs:
           DESTROY_FLAG: ${{ inputs.destroy && '-destroy' || '' }}
         run: |
           set -euo pipefail
+          # Fail closed, before touching anything: every target must still have what was reviewed
+          # (its status, and its plan unless it was "blocked"). Plans live 1 day; an approval given
+          # later finds none, and planning again would apply what nobody reviewed, even create
+          # components the reviewed run left alone (not-deployed). Re-run the workflow instead.
+          missing=""
+          while read -r t; do
+            slug=$(jq -r .slug <<<"$t"); name=$(jq -r .name <<<"$t")
+            status_file=$(find "$GITHUB_WORKSPACE/plans" -path "*/$slug/status" 2>/dev/null | head -n1)
+            saved=$(find "$GITHUB_WORKSPACE/plans" -path "*/$slug/tfplan" 2>/dev/null | head -n1)
+            if [ -z "$status_file" ]; then missing="$missing $name;"; continue; fi
+            case "$(cat "$status_file")" in
+              not-deployed|blocked) ;;
+              *) [ -n "$saved" ] || missing="$missing $name;" ;;
+            esac
+          done < <(jq -c --arg a "$ACCOUNT" '.[] | select(.account == $a)' <<<"$TARGETS")
+          if [ -n "$missing" ]; then
+            echo "::error title=Reviewed plans expired::No reviewed plan for:$missing nothing applied. Plans live 1 day: re-run the workflow (Actions → Deploy → Run workflow, or push again) to plan and approve again."
+            exit 1
+          fi
           while read -r t; do
             name=$(jq -r .name <<<"$t"); comp=$(jq -r .component <<<"$t"); key=$(jq -r .key <<<"$t")
             tfvars=$(jq -r .tfvars <<<"$t"); slug=$(jq -r .slug <<<"$t")
             saved=$(find "$GITHUB_WORKSPACE/plans" -path "*/$slug/tfplan" 2>/dev/null | head -n1)
             status_file=$(find "$GITHUB_WORKSPACE/plans" -path "*/$slug/status" 2>/dev/null | head -n1)
-            if [ -n "$status_file" ] && grep -q not-deployed "$status_file"; then
+            if grep -q not-deployed "$status_file"; then
               echo "::notice title=$name::not deployed: left as it is (only a manual run creates it)"
               echo "#### $name · not deployed, left as it is" >> "$GITHUB_STEP_SUMMARY"
               continue
