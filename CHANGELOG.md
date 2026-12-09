@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.13.4](https://github.com/JonomaIT/pipelines/compare/v2.13.3...v2.13.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **terraform-deploy:** apply only reviewed plans, fail closed when they expired ([#54](https://github.com/JonomaIT/pipelines/issues/54)) ([72a7dc1](https://github.com/JonomaIT/pipelines/commit/72a7dc1f5710c6caa81bbf40f55a0a304b87206c))
+
 ## [2.13.3](https://github.com/JonomaIT/pipelines/compare/v2.13.2...v2.13.3) (2026-11-30)
 
 
