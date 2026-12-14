@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.13.5](https://github.com/JonomaIT/pipelines/compare/v2.13.4...v2.13.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* **terraform-deploy:** no approval for an account with no changes ([#58](https://github.com/JonomaIT/pipelines/issues/58)) ([092e454](https://github.com/JonomaIT/pipelines/commit/092e454f637e4e01e1cfd7ab2e5a84b03b16a499))
+
 ## [2.13.4](https://github.com/JonomaIT/pipelines/compare/v2.13.3...v2.13.4) (2026-12-09)
 
 
