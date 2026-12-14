@@ -10,7 +10,8 @@ name: terraform-deploy
 #   pull request   plan of what changed (read-only role) + the plans as a PR comment; "Plan result"
 #                  fails if any plan fails (make it a required check)
 #   main, manual   1. plan of every target, in parallel (read-only role), shown in the run summary
-#                  2. ONE approval per account (GitHub Environment), looking at those plans
+#                  2. ONE approval per account (GitHub Environment), looking at those plans;
+#                     an account with no changes gets no apply job and asks no approval
 #                  3. apply of exactly those saved plans, in order; a target whose plan needed an
 #                     earlier target of the same run (e.g. ecs-cluster before its VPC exists) is
 #                     planned again at apply time, and that plan is shown in the summary
@@ -389,6 +390,9 @@ jobs:
     if: always() && !inputs.drift
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      accounts: ${{ steps.work.outputs.accounts }}
+      count: ${{ steps.work.outputs.count }}
     steps:
       - name: Collect plans
         if: needs.targets.outputs.count != '0'
@@ -407,6 +411,42 @@ jobs:
           # A single artifact may be extracted without its own folder: the targets are right there.
           if [ -z "$dirs" ] && [ -d plans-all ]; then cp -r plans-all/. plans/; fi
           for d in $dirs; do cp -r "$d"/. plans/; done
+
+      # Accounts with something to apply. An account whose every target is "no-changes" or
+      # "not-deployed" gets no apply job, so no approval waits for nothing (and holds the
+      # concurrency group, which cancels the drift checks queued behind it). Anything else
+      # (changes, blocked, failed, no status) keeps the account: the apply job shows it. Any error
+      # here fails the step (and the check): an unreadable list never skips an apply in silence.
+      - name: Accounts to apply
+        id: work
+        if: needs.targets.outputs.count != '0'
+        shell: python
+        env:
+          TARGETS: ${{ needs.targets.outputs.targets }}
+          ACCOUNTS: ${{ needs.targets.outputs.accounts }}
+        run: |
+          import glob
+          import json
+          import os
+
+          targets = json.loads(os.environ["TARGETS"])
+          keep = []
+          for acct in json.loads(os.environ["ACCOUNTS"])["include"]:
+              work = []
+              for t in (t for t in targets if t["account"] == acct["account"]):
+                  files = glob.glob(f"plans/**/{t['slug']}/status", recursive=True)
+                  status = open(files[0]).read().strip() if files else "missing"
+                  if status not in ("no-changes", "not-deployed"):
+                      work.append(f"{t['name']}: {status}")
+              if work:
+                  keep.append(acct)
+              else:
+                  print(f"::notice title={acct['account']}::no changes: no apply, no approval")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                      summary.write(f"#### {acct['account']} · no changes: no apply, no approval\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"accounts={json.dumps({'include': keep})}\n")
+              out.write(f"count={len(keep)}\n")
 
       - name: Comment on the pull request
         if: github.event_name == 'pull_request'
@@ -440,15 +480,16 @@ jobs:
   # only trusts jobs inside the account's GitHub Environment.
   apply:
     name: ${{ inputs.destroy && 'Destroy' || 'Apply' }} · ${{ matrix.account }}
-    needs: [targets, plan]
-    # !cancelled(), not always(): a cancelled run must not reach the approval gate.
-    if: ${{ !cancelled() && !inputs.drift && github.event_name != 'pull_request' && needs.targets.result == 'success' && needs.targets.outputs.count != '0' }}
+    needs: [targets, plan, result]
+    # !cancelled(), not always(): a cancelled run must not reach the approval gate. Only accounts
+    # with something to apply (result → accounts); an empty or missing list applies nothing.
+    if: ${{ !cancelled() && !inputs.drift && github.event_name != 'pull_request' && needs.targets.result == 'success' && needs.targets.outputs.count != '0' && needs.result.outputs.count != '' && needs.result.outputs.count != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: ${{ matrix.account }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.accounts) }}
+      matrix: ${{ fromJSON(needs.result.outputs.accounts) }}
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:

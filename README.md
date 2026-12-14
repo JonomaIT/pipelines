@@ -74,7 +74,7 @@ One job per **component × account × region**, found from the tfvars:
 | Event | What runs |
 |---|---|
 | pull request | `plan` of what changed, in parallel, with the read-only role; the plans become **one PR comment** (updated on every push); **`Plan result`** fails if any plan fails: make it a required check |
-| push to `main` | 1. `plan` of what changed, in parallel (read-only role), shown in the run summary · 2. **one approval per account** (its GitHub Environment), looking at those plans · 3. `apply` of **exactly those saved plans**, in `order` |
+| push to `main` | 1. `plan` of what changed, in parallel (read-only role), shown in the run summary · 2. **one approval per account** (its GitHub Environment), looking at those plans; an account with no changes asks none · 3. `apply` of **exactly those saved plans**, in `order` |
 | manual | the same for a component, a tfvars or everything; `destroy: true` runs the reverse order |
 | `drift: true` (schedule) | `plan` of everything **deployed** (empty states are skipped); changes or failures open or update the **"Terraform drift detected"** issue, a clean run closes it; never applies |
 
