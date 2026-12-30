@@ -1,0 +1,16 @@
+name: mask-callee
+on:
+  workflow_call:
+    secrets:
+      AWS_ACCOUNT_ID:
+        required: true
+permissions: {}
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Header
+        env:
+          ROLE: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/example
+        run: echo "role is $ROLE"

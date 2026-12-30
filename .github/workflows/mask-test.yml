@@ -1,0 +1,12 @@
+name: mask-test
+# Fake number, no AWS access: is a value passed as a reusable workflow's secret hidden in the log?
+on:
+  push:
+    branches:
+      - ci/mask-test-62
+permissions: {}
+jobs:
+  call:
+    uses: ./.github/workflows/mask-callee.yml
+    secrets:
+      AWS_ACCOUNT_ID: ${{ format('{0}{1}', '000011', '112222') }}
