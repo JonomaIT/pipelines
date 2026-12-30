@@ -44,7 +44,7 @@ jobs:
         ${{ fromJSON('{
           "web-dra-leticia": "0adbd7666efe1523ebf243dc1e6c078ce8dd729f",
           "web-joshuel": "ba82902d3d77c8ca401ef57ca05d9ff8e5d0af55",
-          "web-english": "3f4111daed9ad5e3d59e5dd54de8bcdcbb6b50db"
+          "web-english": "125d37a094fdef800cc59e4edda447ae8190d691"
         }')[github.event.repository.name] }}
     steps:
       - name: Checkout the site
