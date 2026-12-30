@@ -23,7 +23,7 @@ locals {
 }
 
 module "site" {
-  source = "git::https://github.com/JonomaIT/terraform-modules.git//cloudfront-site?ref=dd3a0be767acaeee57f949291b0972ca561f48cf"
+  source = "git::https://github.com/JonomaIT/terraform-modules.git//cloudfront-site?ref=cloudfront-site/v0.18.0"
   count  = local.platform_ready ? 1 : 0
 
   prefix          = var.prefix

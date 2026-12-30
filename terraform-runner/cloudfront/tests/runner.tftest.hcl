@@ -58,6 +58,12 @@ run "missing_paths_show_the_sites_404_page" {
     condition     = local.not_found_page == "/404.html"
     error_message = "A site that is not an app shows its own 404.html for a missing path."
   }
+
+  # The module has no output with its error pages, so a plan cannot show the value arrived: read the call.
+  assert {
+    condition     = can(regex("\\nmodule \"site\" \\{[^}]*\\n +not_found_page += local\\.not_found_page\\s", file("${path.module}/main.tf")))
+    error_message = "module.site must receive local.not_found_page, or missing paths lose the site's 404 page."
+  }
 }
 
 run "an_app_routes_its_own_missing_paths" {
