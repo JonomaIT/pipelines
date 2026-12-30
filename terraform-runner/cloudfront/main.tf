@@ -16,10 +16,14 @@
 # with what to do, instead of the modules failing on an empty zone.
 locals {
   platform_ready = local.zone != ""
+
+  # A missing path shows the site's 404.html, with status 404. A site without that file answers a
+  # plain 404. Not for apps (index.html answers) nor with an API (it would hide the API's own 404s).
+  not_found_page = var.spa || local.api ? null : "/404.html"
 }
 
 module "site" {
-  source = "git::https://github.com/JonomaIT/terraform-modules.git//cloudfront-site?ref=v0.16.0"
+  source = "git::https://github.com/JonomaIT/terraform-modules.git//cloudfront-site?ref=dd3a0be767acaeee57f949291b0972ca561f48cf"
   count  = local.platform_ready ? 1 : 0
 
   prefix          = var.prefix
@@ -30,6 +34,7 @@ module "site" {
   zone_owners     = local.zone_owners
   hosts           = local.hosts
   spa             = var.spa
+  not_found_page  = local.not_found_page
   failover_region = local.failover_region
   force_destroy   = var.environment != "production"
   api             = local.api ? { domain = module.api[0].url_domain, function_name = module.api[0].function_name } : null
