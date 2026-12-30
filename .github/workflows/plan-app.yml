@@ -1,0 +1,192 @@
+name: plan-app
+
+# Reusable, read-only, temporary: shows what #62 would change in a static site before it is
+# merged. It never applies and never writes to the state. To be closed without merging.
+#
+#   - role github-actions-<repo>-plan, further limited to ReadOnlyAccess for this session (the
+#     role alone may also write lock files), and -lock=false;
+#   - the log is public: Terraform's own output stays in files on the runner. Only the summary is
+#     printed: resource addresses, attribute names, the 404 rule and the policy actions.
+on:
+  workflow_call:
+    secrets:
+      # Passed as a secret only so that GitHub hides it in the log.
+      AWS_ACCOUNT_ID:
+        required: true
+      CLOUDFLARE_API_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  id-token: write # OIDC with AWS (read-only plan role)
+
+jobs:
+  plan:
+    name: plan · ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What the site runs today: any change here is not caused by #62.
+          - name: today (v2.13.5)
+            ref: 05ba79350cefb23c11ff430798951ae1f6d6b9b4
+          - name: with pipelines#62
+            ref: cc01423d6a205705463c477f831719906ef70b2a
+    steps:
+      - name: Checkout the site
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - name: Checkout the runners
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: JonomaIT/pipelines
+          ref: ${{ matrix.ref }}
+          path: platform
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ vars.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: AWS credentials (read-only)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-${{ github.event.repository.name }}-plan
+          managed-session-policies: arn:aws:iam::aws:policy/ReadOnlyAccess
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+          aws-region: ${{ vars.PRIMARY_REGION }}
+
+      # The same steps, variables and state keys as deploy-app's deploy.sh, up to the plan.
+      - name: Plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PREFIX: ${{ vars.PROJECT_PREFIX }}
+          STATE_REGION: ${{ vars.STATE_REGION }}
+          PRIMARY_REGION: ${{ vars.PRIMARY_REGION }}
+          TF_IN_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          app="$PWD/app"
+          out="$RUNNER_TEMP/plan"
+          mkdir -p "$out"
+          info=$(python3 platform/contract/app.py --environment production "$app")
+          name=$(jq -r .name <<<"$info")
+          regions=$(jq -c .regions <<<"$info")
+
+          # Only the titles of the errors, without identifiers.
+          failed() {
+            echo "::error::$1 failed"
+            { grep -hoE 'Error: .*' "$out/$1.log" || true; } |
+              sed -E 's/arn:[^ ",]+/<arn>/g; s/[0-9]{12}/<account>/g; s/[0-9a-f]{32}/<id>/g; s/[^ ]+@[^ ]+/<email>/g'
+            exit 1
+          }
+
+          # plan <runner> <state key> [terraform variables...]
+          plan() {
+            local runner=$1 key=$2 dir="platform/terraform-runner/$1"
+            shift 2
+            terraform -chdir="$dir" init -input=false -no-color \
+              -backend-config="bucket=$PREFIX-production-tfstate" -backend-config="region=$STATE_REGION" \
+              -backend-config="key=$key" >"$out/$runner.log" 2>&1 || failed "$runner"
+            terraform -chdir="$dir" plan -input=false -no-color -lock=false -out="$out/$runner.tfplan" \
+              -var "prefix=$PREFIX" -var environment=production "$@" >>"$out/$runner.log" 2>&1 || failed "$runner"
+            terraform -chdir="$dir" show -json "$out/$runner.tfplan" >"$out/$runner.json" 2>>"$out/$runner.log" || failed "$runner"
+          }
+
+          if [ -f "$app/deploy/data.hcl" ]; then
+            plan data "production/cross-region/data/$name" \
+              -var-file="$app/deploy/data.hcl" -var "name=$name" -var "regions=$regions"
+          fi
+          plan cloudfront "production/global/apps/$name" \
+            -var-file="$app/deploy/app.hcl" -var-file="$app/deploy/env/production.tfvars" \
+            -var "platform_region=$PRIMARY_REGION" -var "app_dir=$app"
+
+      - name: Summary
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+
+          def address(text):
+              return re.sub(r'\["[^"]*"\]', "[*]", text)
+
+
+          def unknown(value):
+              if isinstance(value, dict):
+                  return any(unknown(v) for v in value.values())
+              if isinstance(value, list):
+                  return any(unknown(v) for v in value)
+              return value is True
+
+
+          def attributes(change):
+              before, after = change.get("before") or {}, change.get("after") or {}
+              later = change.get("after_unknown") or {}
+              return sorted(k for k in {*before, *after, *later} if before.get(k) != after.get(k) or unknown(later.get(k)))
+
+
+          def statements(policy):
+              found = set()
+              for s in json.loads(policy or "{}").get("Statement", []):
+                  actions = s.get("Action", "NotAction")
+                  actions = actions if isinstance(actions, list) else [actions]
+                  who = s.get("Principal")
+                  who = who.get("Service", "other") if isinstance(who, dict) else "everyone"
+                  keys = sorted(k for c in s.get("Condition", {}).values() for k in c)
+                  found |= {f"{s['Effect']} {a} to {who}, if {' and '.join(keys) or 'always'}" for a in actions}
+              return found
+
+
+          def details(resource):
+              change = resource["change"]
+              before, after = change.get("before") or {}, change.get("after") or {}
+              if resource["type"] == "aws_cloudfront_distribution":
+                  for sign, side in (("-", before), ("+", after)):
+                      for r in side.get("custom_error_response") or []:
+                          yield f"{sign} error {r['error_code']} -> {r['response_code']} {r['response_page_path']}"
+              if resource["type"] == "aws_s3_bucket_policy":
+                  if unknown((change.get("after_unknown") or {}).get("policy")):
+                      yield "policy only known after apply"
+                      return
+                  old, new = statements(before.get("policy")), statements(after.get("policy"))
+                  yield from (f"- {s}" for s in sorted(old - new))
+                  yield from (f"+ {s}" for s in sorted(new - old))
+
+
+          lines = ["### ${{ github.event.repository.name }} · ${{ matrix.name }}"]
+          for file in sorted(Path(os.environ["RUNNER_TEMP"], "plan").glob("*.json")):
+              plan = json.loads(file.read_text())
+              total = dict.fromkeys(("create", "update", "delete", "replace"), 0)
+              body = []
+              for r in plan.get("resource_changes", []):
+                  actions = r["change"]["actions"]
+                  if actions == ["no-op"]:
+                      if r.get("previous_address"):
+                          body.append(f"moved {address(r['address'])}")
+                      continue
+                  action = "replace" if len(actions) > 1 else actions[0]
+                  if action in total:
+                      total[action] += 1
+                  body.append(f"{action} {address(r['address'])}: {', '.join(attributes(r['change']))}")
+                  body += [f"    {d}" for d in details(r)]
+              for r in plan.get("resource_drift", []):
+                  body.append(f"changed outside Terraform {address(r['address'])}: {', '.join(attributes(r['change']))}")
+              for name, change in plan.get("output_changes", {}).items():
+                  if change["actions"] != ["no-op"]:
+                      body.append(f"output {name}: {'/'.join(change['actions'])}")
+              lines += [f"#### {file.stem}: " + ", ".join(f"{n} to {a}" for a, n in total.items()), "```", *(body or ["no changes"]), "```"]
+          text = "\n".join(lines) + "\n"
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(text)
