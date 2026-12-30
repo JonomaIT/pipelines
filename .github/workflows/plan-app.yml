@@ -36,8 +36,10 @@ jobs:
           # What the site runs today: any change here is not caused by #62.
           - name: today (v2.13.5)
             ref: 05ba79350cefb23c11ff430798951ae1f6d6b9b4
+            listing: "absent"
           - name: with pipelines#62
             ref: cc01423d6a205705463c477f831719906ef70b2a
+            listing: "yes"
     env:
       # The commit each site has in production.
       SITE_REF: >-
@@ -202,13 +204,62 @@ jobs:
               return s
 
 
-          def bucket_policy(resource, buckets, distributions):
+          def document(resource, plan):
+              """The policy document this bucket policy takes its JSON from, when only the deploy reads it.
+
+              Terraform waits when something the document uses (the distribution) changes in the same
+              deploy. The plan then has no JSON, but it has every statement."""
+              try:
+                  config = plan["configuration"]["root_module"]
+                  *modules, kind, name = re.sub(r"\[[^]]*\]", "", resource["address"]).split(".")
+                  for call in modules[1::2]:
+                      config = config["module_calls"][call]["module"]
+                  policy = next(r for r in config["resources"] if r["address"] == f"{kind}.{name}")["expressions"]["policy"]
+                  source = policy["references"][0]
+                  if not source.endswith(".json") or any(not source.startswith(r) for r in policy["references"]):
+                      return None
+                  prefix = f"{resource['module_address']}." if resource.get("module_address") else ""
+                  return next(
+                      r
+                      for r in plan["resource_changes"]
+                      if r["address"] == prefix + source.removesuffix(".json")
+                      and r["type"] == "aws_iam_policy_document"
+                      and r.get("action_reason") == "read_because_dependency_pending"
+                  )
+              except (KeyError, IndexError, StopIteration):
+                  return None
+
+
+          def statements(source):
+              """The document's statements as in the policy JSON; None if any part is unknown or unusual."""
+              after, later = source["change"].get("after") or {}, source["change"].get("after_unknown") or {}
+              written = ("id", "json", "minified_json")
+              if any(v for k, v in after.items() if k != "statement") or any(unknown(v) for k, v in later.items() if k not in written):
+                  return None
+              found = []
+              for s in after.get("statement") or []:
+                  used = {k for k, v in s.items() if v} - {"sid", "effect"}
+                  if used != {"actions", "resources", "principals", "condition"} or len(s["principals"]) != 1 or len(s["condition"]) != 1:
+                      return None
+                  who, when = s["principals"][0], s["condition"][0]
+                  found.append({
+                      "Effect": s.get("effect") or "Allow",
+                      "Action": s["actions"],
+                      "Resource": s["resources"],
+                      "Principal": {who["type"]: who["identifiers"]},
+                      "Condition": {when["test"]: {when["variable"]: when["values"]}},
+                  })
+              return found
+
+
+          def bucket_policy(resource, source, buckets, distributions):
               """(only what is expected, text): the whole policy after the change, not only the difference."""
               after = resource["change"].get("after") or {}
               bucket, policy = after.get("bucket"), after.get("policy")
-              if not policy or bucket not in buckets or len(distributions) != 1:
+              found = json.loads(policy)["Statement"] if policy else source and statements(source)
+              if not found or bucket not in buckets or len(distributions) != 1:
                   return False, "policy not verifiable in the plan"
-              arn, found = f"arn:aws:s3:::{bucket}", [normal(s) for s in json.loads(policy)["Statement"]]
+              arn, found = f"arn:aws:s3:::{bucket}", [normal(s) for s in found]
               read = allowed("s3:GetObject", f"{arn}/*", distributions[0])
               listing = allowed("s3:ListBucket", arn, distributions[0])
               other = [s for s in found if s not in (read, listing)]
@@ -217,7 +268,10 @@ jobs:
                   f"s3:ListBucket, only this bucket and this distribution: {'yes' if listing in found else 'absent'}",
                   f"any other statement: {'YES' if other else 'no'}",
               ]
-              return read in found and not other, "; ".join(text)
+              if not policy:
+                  text.append("read from the policy document, the deploy writes the JSON")
+              expected = (listing in found) == ("${{ matrix.listing }}" == "yes")
+              return read in found and expected and not other, "; ".join(text)
 
 
           def error_pages(resource):
@@ -240,6 +294,9 @@ jobs:
               now = lambda kind, key: [(r["change"].get("before") or {}).get(key) for r in resources if r["type"] == kind]
               buckets = [b for b in now("aws_s3_bucket", "bucket") if b]
               distributions = [d for d in now("aws_cloudfront_distribution", "arn") if d]
+              sources = {r["address"]: document(r, plan) for r in resources if r["type"] == "aws_s3_bucket_policy"}
+              # Their statements are judged at the bucket policy that uses them.
+              judged = [d["address"] for d in sources.values() if d and statements(d)]
               total = dict.fromkeys(("create", "update", "delete", "replace"), 0)
               check, body = 0, []
 
@@ -253,7 +310,7 @@ jobs:
                   action = "replace" if len(actions) > 1 else actions[0]
                   known, detail = False, ""
                   if r["type"] == "aws_s3_bucket_policy" and action != "delete":
-                      known, detail = bucket_policy(r, buckets, distributions)
+                      known, detail = bucket_policy(r, sources[r["address"]], buckets, distributions)
                       known = known and changed in ([], ["policy"])
                   elif r["type"] == "aws_cloudfront_distribution" and "custom_error_response" in changed:
                       known, detail = error_pages(r)
@@ -261,7 +318,7 @@ jobs:
                   if action in total:
                       total[action] += 1
                   if action != "no-op":
-                      add(known and action == "update", f"{action} {address(r)}: {', '.join(changed)}")
+                      add(known and action == "update" or action == "read" and r["address"] in judged, f"{action} {address(r)}: {', '.join(changed)}")
                   elif detail:
                       add(known, f"unchanged {address(r)}")
                   elif r.get("previous_address"):
