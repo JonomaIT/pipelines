@@ -3,10 +3,13 @@ name: plan-app
 # Reusable, read-only, temporary: shows what #62 would change in a static site before it is
 # merged. It never applies and never writes to the state. To be closed without merging.
 #
+#   - it runs only when the label "plan-<full SHA>" of the pull request's current commit is added.
+#     That commit pins this file, and this file pins the site and the runners: nothing else in the
+#     pull request is read;
 #   - role github-actions-<repo>-plan, further limited to ReadOnlyAccess for this session (the
 #     role alone may also write lock files), and -lock=false;
-#   - the log is public: Terraform's own output stays in files on the runner. Only the summary is
-#     printed: resource addresses, attribute names, the 404 rule and the policy actions.
+#   - the log is public: every command's output stays in a file on the runner. Only fixed messages,
+#     resource addresses and attribute names are printed, never a value or an error's text.
 on:
   workflow_call:
     secrets:
@@ -23,6 +26,7 @@ permissions:
 jobs:
   plan:
     name: plan · ${{ matrix.name }}
+    if: github.event.action == 'labeled' && github.event.label.name == format('plan-{0}', github.event.pull_request.head.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -34,10 +38,19 @@ jobs:
             ref: 05ba79350cefb23c11ff430798951ae1f6d6b9b4
           - name: with pipelines#62
             ref: cc01423d6a205705463c477f831719906ef70b2a
+    env:
+      # The commit each site has in production.
+      SITE_REF: >-
+        ${{ fromJSON('{
+          "web-dra-leticia": "0adbd7666efe1523ebf243dc1e6c078ce8dd729f",
+          "web-joshuel": "ba82902d3d77c8ca401ef57ca05d9ff8e5d0af55",
+          "web-english": "3f4111daed9ad5e3d59e5dd54de8bcdcbb6b50db"
+        }')[github.event.repository.name] }}
     steps:
       - name: Checkout the site
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.SITE_REF }}
           path: app
           persist-credentials: false
 
@@ -48,6 +61,19 @@ jobs:
           ref: ${{ matrix.ref }}
           path: platform
           persist-credentials: false
+
+      - name: Check the commits and the contract
+        env:
+          RUNNERS_REF: ${{ matrix.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ -n "$SITE_REF" ] || stop "this site has no approved commit"
+          [ "$(git -C app rev-parse HEAD)" = "$SITE_REF" ] || stop "the site is not at the approved commit"
+          [ "$(git -C platform rev-parse HEAD)" = "$RUNNERS_REF" ] || stop "the runners are not at the approved commit"
+          main=$(git ls-remote "https://github.com/$REPO" refs/heads/main | cut -f1)
+          [ "$main" = "$SITE_REF" ] || stop "main moved after the approval: review the new commit"
+          python3 platform/contract/check.py --repo-name "${REPO#*/}" app >/dev/null 2>&1 || stop "the site does not follow the app contract"
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -76,18 +102,25 @@ jobs:
           set -euo pipefail
           app="$PWD/app"
           out="$RUNNER_TEMP/plan"
+          log="$RUNNER_TEMP/plan.log"
           mkdir -p "$out"
-          info=$(python3 platform/contract/app.py --environment production "$app")
-          name=$(jq -r .name <<<"$info")
-          regions=$(jq -c .regions <<<"$info")
+          # From here on everything goes to the file; only fail() writes to the public log.
+          exec 3>&1 >"$log" 2>&1
 
-          # Only the titles of the errors, without identifiers.
-          failed() {
-            echo "::error::$1 failed"
-            { grep -hoE 'Error: .*' "$out/$1.log" || true; } |
-              sed -E 's/arn:[^ ",]+/<arn>/g; s/[0-9]{12}/<account>/g; s/[0-9a-f]{32}/<id>/g; s/[^ ]+@[^ ]+/<email>/g'
+          # fail <step>: a fixed message; the error's own text is never printed.
+          fail() {
+            local why="other error"
+            if grep -qE 'kms:|KMS' "$log"; then why="refused by AWS KMS"
+            elif grep -qE 'AccessDenied|UnauthorizedOperation|not authorized' "$log"; then why="access denied by AWS"
+            elif grep -qiE 'cloudflare' "$log"; then why="error from Cloudflare"
+            elif grep -qE 'Error: (Unsupported|Invalid|Missing|Reference)' "$log"; then why="invalid configuration"; fi
+            echo "::error::$1 failed: $why" >&3
             exit 1
           }
+
+          info=$(python3 platform/contract/app.py --environment production "$app") || fail "reading deploy/"
+          name=$(jq -r .name <<<"$info") || fail "reading deploy/"
+          regions=$(jq -c .regions <<<"$info") || fail "reading deploy/"
 
           # plan <runner> <state key> [terraform variables...]
           plan() {
@@ -95,19 +128,20 @@ jobs:
             shift 2
             terraform -chdir="$dir" init -input=false -no-color \
               -backend-config="bucket=$PREFIX-production-tfstate" -backend-config="region=$STATE_REGION" \
-              -backend-config="key=$key" >"$out/$runner.log" 2>&1 || failed "$runner"
+              -backend-config="key=$key" || fail "$runner: init"
             terraform -chdir="$dir" plan -input=false -no-color -lock=false -out="$out/$runner.tfplan" \
-              -var "prefix=$PREFIX" -var environment=production "$@" >>"$out/$runner.log" 2>&1 || failed "$runner"
-            terraform -chdir="$dir" show -json "$out/$runner.tfplan" >"$out/$runner.json" 2>>"$out/$runner.log" || failed "$runner"
+              "$@" -var "prefix=$PREFIX" || fail "$runner: plan"
+            terraform -chdir="$dir" show -json "$out/$runner.tfplan" >"$out/$runner.json" || fail "$runner: show"
           }
 
           if [ -f "$app/deploy/data.hcl" ]; then
             plan data "production/cross-region/data/$name" \
-              -var-file="$app/deploy/data.hcl" -var "name=$name" -var "regions=$regions"
+              -var-file="$app/deploy/data.hcl" \
+              -var environment=production -var "name=$name" -var "regions=$regions"
           fi
           plan cloudfront "production/global/apps/$name" \
             -var-file="$app/deploy/app.hcl" -var-file="$app/deploy/env/production.tfvars" \
-            -var "platform_region=$PRIMARY_REGION" -var "app_dir=$app"
+            -var environment=production -var "platform_region=$PRIMARY_REGION" -var "app_dir=$app"
 
       - name: Summary
         shell: python
@@ -115,11 +149,19 @@ jobs:
           import json
           import os
           import re
+          import sys
           from pathlib import Path
 
 
-          def address(text):
-              return re.sub(r'\["[^"]*"\]', "[*]", text)
+          def stop(*_):
+              print("::error::summary failed")
+
+
+          sys.excepthook = stop  # a traceback could print a value
+
+
+          def address(resource):
+              return re.sub(r'\["[^"]*"\]', "[*]", resource["address"])
 
 
           def unknown(value):
@@ -136,56 +178,105 @@ jobs:
               return sorted(k for k in {*before, *after, *later} if before.get(k) != after.get(k) or unknown(later.get(k)))
 
 
-          def statements(policy):
-              found = set()
-              for s in json.loads(policy or "{}").get("Statement", []):
-                  actions = s.get("Action", "NotAction")
-                  actions = actions if isinstance(actions, list) else [actions]
-                  who = s.get("Principal")
-                  who = who.get("Service", "other") if isinstance(who, dict) else "everyone"
-                  keys = sorted(k for c in s.get("Condition", {}).values() for k in c)
-                  found |= {f"{s['Effect']} {a} to {who}, if {' and '.join(keys) or 'always'}" for a in actions}
-              return found
+          def one(value):
+              return value[0] if isinstance(value, list) and len(value) == 1 else value
 
 
-          def details(resource):
+          def allowed(action, resource, distribution):
+              """The only statement accepted for an action: this bucket, read by this distribution."""
+              return {
+                  "Effect": "Allow",
+                  "Action": action,
+                  "Resource": resource,
+                  "Principal": {"Service": "cloudfront.amazonaws.com"},
+                  "Condition": {"StringEquals": {"AWS:SourceArn": distribution}},
+              }
+
+
+          def normal(statement):
+              s = {k: one(v) for k, v in statement.items() if k != "Sid"}
+              if isinstance(s.get("Principal"), dict):
+                  s["Principal"] = {k: one(v) for k, v in s["Principal"].items()}
+              if isinstance(s.get("Condition"), dict):
+                  s["Condition"] = {t: {k: one(v) for k, v in c.items()} for t, c in s["Condition"].items()}
+              return s
+
+
+          def bucket_policy(resource, buckets, distributions):
+              """(only what is expected, text): the whole policy after the change, not only the difference."""
+              after = resource["change"].get("after") or {}
+              bucket, policy = after.get("bucket"), after.get("policy")
+              if not policy or bucket not in buckets or len(distributions) != 1:
+                  return False, "policy not verifiable in the plan"
+              arn, found = f"arn:aws:s3:::{bucket}", [normal(s) for s in json.loads(policy)["Statement"]]
+              read = allowed("s3:GetObject", f"{arn}/*", distributions[0])
+              listing = allowed("s3:ListBucket", arn, distributions[0])
+              other = [s for s in found if s not in (read, listing)]
+              text = [
+                  f"s3:GetObject, only this bucket and this distribution: {'yes' if read in found else 'NO'}",
+                  f"s3:ListBucket, only this bucket and this distribution: {'yes' if listing in found else 'absent'}",
+                  f"any other statement: {'YES' if other else 'no'}",
+              ]
+              return read in found and not other, "; ".join(text)
+
+
+          def error_pages(resource):
+              """(only the 404 rule, text)."""
               change = resource["change"]
-              before, after = change.get("before") or {}, change.get("after") or {}
-              if resource["type"] == "aws_cloudfront_distribution":
-                  for sign, side in (("-", before), ("+", after)):
-                      for r in side.get("custom_error_response") or []:
-                          yield f"{sign} error {r['error_code']} -> {r['response_code']} {r['response_page_path']}"
-              if resource["type"] == "aws_s3_bucket_policy":
-                  if unknown((change.get("after_unknown") or {}).get("policy")):
-                      yield "policy only known after apply"
-                      return
-                  old, new = statements(before.get("policy")), statements(after.get("policy"))
-                  yield from (f"- {s}" for s in sorted(old - new))
-                  yield from (f"+ {s}" for s in sorted(new - old))
+              before, after = ((change.get(s) or {}).get("custom_error_response") or [] for s in ("before", "after"))
+              rules = [(r.get("error_code"), r.get("response_code"), r.get("response_page_path")) for r in after]
+              if not before and rules == [(404, 404, "/404.html")]:
+                  return True, "new error rule: 404 shows /404.html with status 404"
+              return False, "error rules not recognized"
 
 
-          lines = ["### ${{ github.event.repository.name }} · ${{ matrix.name }}"]
-          for file in sorted(Path(os.environ["RUNNER_TEMP"], "plan").glob("*.json")):
-              plan = json.loads(file.read_text())
+          lines = [
+              "### ${{ github.event.repository.name }} · ${{ matrix.name }}",
+              "Site `${{ env.SITE_REF }}`, runners `${{ matrix.ref }}`",
+          ]
+          for file in sorted(Path(os.environ["RUNNER_TEMP"], "plan").glob("*.json"), reverse=True):  # data first
+              plan = json.loads(file.read_text(encoding="utf-8"))
+              resources = plan.get("resource_changes", [])
+              now = lambda kind, key: [(r["change"].get("before") or {}).get(key) for r in resources if r["type"] == kind]
+              buckets = [b for b in now("aws_s3_bucket", "bucket") if b]
+              distributions = [d for d in now("aws_cloudfront_distribution", "arn") if d]
               total = dict.fromkeys(("create", "update", "delete", "replace"), 0)
-              body = []
-              for r in plan.get("resource_changes", []):
-                  actions = r["change"]["actions"]
-                  if actions == ["no-op"]:
-                      if r.get("previous_address"):
-                          body.append(f"moved {address(r['address'])}")
-                      continue
+              check, body = 0, []
+
+              def add(known, text):
+                  global check
+                  check += not known
+                  body.append(text if known else f"CHECK {text}")
+
+              for r in resources:
+                  actions, changed = r["change"]["actions"], attributes(r["change"])
                   action = "replace" if len(actions) > 1 else actions[0]
+                  known, detail = False, ""
+                  if r["type"] == "aws_s3_bucket_policy" and action != "delete":
+                      known, detail = bucket_policy(r, buckets, distributions)
+                      known = known and changed in ([], ["policy"])
+                  elif r["type"] == "aws_cloudfront_distribution" and "custom_error_response" in changed:
+                      known, detail = error_pages(r)
+                      known = known and changed == ["custom_error_response"]
                   if action in total:
                       total[action] += 1
-                  body.append(f"{action} {address(r['address'])}: {', '.join(attributes(r['change']))}")
-                  body += [f"    {d}" for d in details(r)]
+                  if action != "no-op":
+                      add(known and action == "update", f"{action} {address(r)}: {', '.join(changed)}")
+                  elif detail:
+                      add(known, f"unchanged {address(r)}")
+                  elif r.get("previous_address"):
+                      body.append(f"moved {address(r)}")
+                  if detail:
+                      body.append(f"    {detail}")
               for r in plan.get("resource_drift", []):
-                  body.append(f"changed outside Terraform {address(r['address'])}: {', '.join(attributes(r['change']))}")
+                  add(False, f"changed outside Terraform {address(r)}: {', '.join(attributes(r['change']))}")
               for name, change in plan.get("output_changes", {}).items():
                   if change["actions"] != ["no-op"]:
-                      body.append(f"output {name}: {'/'.join(change['actions'])}")
-              lines += [f"#### {file.stem}: " + ", ".join(f"{n} to {a}" for a, n in total.items()), "```", *(body or ["no changes"]), "```"]
+                      add(False, f"output {name}")
+              counts = ", ".join(f"{n} to {a}" for a, n in total.items())
+              lines += [f"#### {file.stem}: {counts}; {check} not recognized", "```", *(body or ["no changes"]), "```"]
+              if file.stem == "data" and sum(total.values()):
+                  lines.append("The site's plan below was made before these data changes: the real deploy may differ.")
           text = "\n".join(lines) + "\n"
           print(text)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
