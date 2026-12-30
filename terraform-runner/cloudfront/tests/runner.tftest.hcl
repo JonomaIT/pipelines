@@ -51,6 +51,34 @@ run "site_and_its_name" {
   }
 }
 
+run "missing_paths_show_the_sites_404_page" {
+  command = plan
+
+  assert {
+    condition     = local.not_found_page == "/404.html"
+    error_message = "A site that is not an app shows its own 404.html for a missing path."
+  }
+
+  # The module has no output with its error pages, so a plan cannot show the value arrived: read the call.
+  assert {
+    condition     = can(regex("\\nmodule \"site\" \\{[^}]*\\n +not_found_page += local\\.not_found_page\\s", file("${path.module}/main.tf")))
+    error_message = "module.site must receive local.not_found_page, or missing paths lose the site's 404 page."
+  }
+}
+
+run "an_app_routes_its_own_missing_paths" {
+  command = plan
+
+  variables {
+    spa = true
+  }
+
+  assert {
+    condition     = local.not_found_page == null
+    error_message = "A single-page app answers index.html, not a 404 page."
+  }
+}
+
 run "copy_in_the_other_platform_region" {
   command = plan
 
@@ -210,7 +238,7 @@ run "a_site_with_an_api" {
     condition = (
       length(module.api) == 1 && local.secrets_path == "/jonomait/production/web-app/secrets" &&
       local.data_env["TABLE_PROGRESS"] == "jonomait-prd-web-app-progress" &&
-      length(local.data_policies) == 1
+      length(local.data_policies) == 1 && local.not_found_page == null
     )
     error_message = "The API gets the app's data (TABLE_*, data-access policy) and the path of its secrets."
   }

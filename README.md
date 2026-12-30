@@ -290,7 +290,7 @@ The app's own pipeline deploys it, with nothing but its `deploy/` files. The cal
 
 ## CloudFront runner
 
-`terraform-runner/cloudfront`: static sites (`runtime = "cloudfront"`). Creates the private bucket and the distribution (`cloudfront-site`) and the site's public names pointing at it (`app-dns`). Global: one run per account, in us-east-1 (CloudFront only takes certificates from there: an AWS rule), state key `<env>/global/apps/<name>`; the platform's parameters are read in `PRIMARY_REGION`. The files are uploaded afterwards (S3 sync with long cache, HTML/CSS/JS with `no-cache`, CloudFront invalidation).
+`terraform-runner/cloudfront`: static sites (`runtime = "cloudfront"`). Creates the private bucket and the distribution (`cloudfront-site`) and the site's public names pointing at it (`app-dns`). Global: one run per account, in us-east-1 (CloudFront only takes certificates from there: an AWS rule), state key `<env>/global/apps/<name>`; the platform's parameters are read in `PRIMARY_REGION`. The files are uploaded afterwards (S3 sync with long cache, HTML/CSS/JS with `no-cache`, CloudFront invalidation). A site that is not an app (`spa = false`, no `api`) shows its own `404.html` for a missing path, with status 404; without that file the answer is a plain 404.
 
 ## Next
 
