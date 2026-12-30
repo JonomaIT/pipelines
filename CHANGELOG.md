@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.14.0](https://github.com/JonomaIT/pipelines/compare/v2.13.5...v2.14.0) (2026-12-30)
+
+
+### Features
+
+* **cloudfront:** show the site's 404 page for missing paths ([#62](https://github.com/JonomaIT/pipelines/issues/62)) ([9e5fd50](https://github.com/JonomaIT/pipelines/commit/9e5fd502678d9d682d6ec87157f9bf1318c38945))
+
 ## [2.13.5](https://github.com/JonomaIT/pipelines/compare/v2.13.4...v2.13.5) (2026-12-14)
 
 
